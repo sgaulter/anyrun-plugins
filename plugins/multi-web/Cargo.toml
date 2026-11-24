@@ -13,3 +13,4 @@ abi_stable = "0.11.3"
 anyrun-plugin = { git = "https://github.com/anyrun-org/anyrun", branch = "master" }
 ron = "0.10.1"
 serde = { version = "1.0.228", features = ["derive"] }
+plugin-history = { path = "../../crates/history" }

@@ -1,8 +1,10 @@
 //! Search and selection policy, independent of anyrun and compositor transport.
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Window {
     pub id: u64,
+    pub history_key: String,
+    pub frecency: f64,
     pub title: String,
     pub class: String,
     pub workspace: String,
@@ -46,6 +48,7 @@ pub fn search(
     matches.sort_by(|(a, a_score), (b, b_score)| {
         b_score
             .cmp(a_score)
+            .then_with(|| b.frecency.total_cmp(&a.frecency))
             .then_with(|| focus_order(a).cmp(&focus_order(b)))
             .then_with(|| a.title.cmp(&b.title))
             .then_with(|| a.id.cmp(&b.id))
@@ -62,13 +65,14 @@ fn focus_order(window: &Window) -> i32 {
     }
 }
 
-pub fn activate(backend: &mut impl Backend, id: u64) -> Result<(), String> {
+pub fn activate(backend: &mut impl Backend, id: u64) -> Result<Window, String> {
     // The selected window might have closed since the displayed search results.
     let windows = backend.windows()?;
     let Some(window) = windows.iter().find(|window| window.id == id) else {
         return Err("Selected window has closed or is no longer available".into());
     };
-    backend.focus(id, window.grouped)
+    backend.focus(id, window.grouped)?;
+    Ok(window.clone())
 }
 
 pub fn parse_address(address: &str) -> Option<u64> {
@@ -127,6 +131,8 @@ mod tests {
     fn window(id: u64, title: &str, class: &str, order: i32) -> Window {
         Window {
             id,
+            history_key: format!("session:{id}"),
+            frecency: 0.0,
             title: title.into(),
             class: class.into(),
             workspace: "2: test".into(),
@@ -210,6 +216,30 @@ mod tests {
         })
         .unwrap();
         assert_eq!(ranked[0].id, 2);
+    }
+
+    #[test]
+    fn frecency_breaks_equal_text_scores_before_focus_order_and_limit() {
+        let mut used = window(2, "other", "app", 5);
+        used.frecency = 10.0;
+        let mut backend = FakeBackend {
+            windows: vec![window(1, "exact", "app", 0), used],
+            ..Default::default()
+        };
+        assert_eq!(search(&mut backend, "", "", 1, contains).unwrap()[0].id, 2);
+        assert_eq!(
+            search(&mut backend, "x", "", 1, |text, _| {
+                Some(if text == "exact" { 2 } else { 1 })
+            })
+            .unwrap()[0]
+                .id,
+            1
+        );
+        assert!(
+            search(&mut backend, "missing", "", 1, contains)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

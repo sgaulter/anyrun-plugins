@@ -1,0 +1,9 @@
+[package]
+name = "plugin-history"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fre = "=0.4.1"
+tempfile = "3"

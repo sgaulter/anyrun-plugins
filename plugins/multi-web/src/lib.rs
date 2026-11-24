@@ -1,6 +1,8 @@
 use abi_stable::std_types::{ROption, RString, RVec};
 use anyrun_plugin::{HandleResult, Match, PluginInfo, get_matches, handler, info, init};
+use plugin_history::{History, match_id};
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::{fs, path::Path, process::Command};
 
 #[derive(Debug, Deserialize)]
@@ -36,6 +38,13 @@ struct Engine {
 }
 
 impl Engine {
+    fn key(&self) -> String {
+        format!("{:?}", (&self.name, &self.url))
+    }
+    fn id(&self) -> u64 {
+        match_id(&self.key())
+    }
+
     fn validate(&self) -> Result<(), &'static str> {
         if self.name.trim().is_empty() {
             return Err("engine name must not be empty");
@@ -87,13 +96,18 @@ fn parse_config(text: &str) -> Result<Config, String> {
     Ok(config)
 }
 
+struct State {
+    config: Config,
+    history: History,
+}
+
 #[init]
-fn init(config_dir: RString) -> Config {
+fn init(config_dir: RString) -> State {
     let path = Path::new(config_dir.as_str()).join("multi-web.ron");
     let result = fs::read_to_string(&path)
         .map_err(|error| error.to_string())
         .and_then(|text| parse_config(&text));
-    match result {
+    let config = match result {
         Ok(config) => config,
         Err(error) => {
             eprintln!(
@@ -102,6 +116,10 @@ fn init(config_dir: RString) -> Config {
             );
             Config::default()
         }
+    };
+    State {
+        config,
+        history: History::new("multi-web"),
     }
 }
 
@@ -113,7 +131,12 @@ fn info() -> PluginInfo {
     }
 }
 
+#[cfg(test)]
 fn matches(input: &str, config: &Config) -> Vec<Match> {
+    ranked_matches(input, config, &HashMap::new())
+}
+
+fn ranked_matches(input: &str, config: &Config, scores: &HashMap<String, f64>) -> Vec<Match> {
     let Some(longest) = config
         .engines
         .iter()
@@ -124,63 +147,74 @@ fn matches(input: &str, config: &Config) -> Vec<Match> {
         return Vec::new();
     };
 
-    config
+    let mut found: Vec<_> = config
         .engines
         .iter()
-        .enumerate()
-        .filter_map(|(index, engine)| {
+        .filter_map(|engine| {
             if engine.prefix.len() != longest {
                 return None;
             }
             let query = input.strip_prefix(&engine.prefix)?.trim();
             let is_search = engine.is_search();
             let needs_query = is_search && query.is_empty();
-            Some(Match {
-                title: if is_search && !needs_query {
-                    query
-                } else {
-                    &engine.name
-                }
-                .into(),
-                description: ROption::RSome(if is_search {
-                    format!("Search {}", engine.name).into()
-                } else {
-                    format!("Open {}", engine.url).into()
-                }),
-                icon: ROption::RNone,
-                use_pango: false,
-                // Prefix-only search entries are hints, not actionable searches.
-                id: if needs_query {
-                    ROption::RNone
-                } else {
-                    ROption::RSome(index as u64)
+            Some((
+                Match {
+                    title: if is_search && !needs_query {
+                        query
+                    } else {
+                        &engine.name
+                    }
+                    .into(),
+                    description: ROption::RSome(if is_search {
+                        format!("Search {}", engine.name).into()
+                    } else {
+                        format!("Open {}", engine.url).into()
+                    }),
+                    icon: ROption::RNone,
+                    use_pango: false,
+                    // Prefix-only search entries are hints, not actionable searches.
+                    id: if needs_query {
+                        ROption::RNone
+                    } else {
+                        ROption::RSome(engine.id())
+                    },
                 },
-            })
+                scores.get(&engine.key()).copied().unwrap_or(0.0),
+            ))
         })
-        .collect()
+        .collect();
+    // All engines remaining after prefix filtering are equally good text matches.
+    found.sort_by(|a, b| b.1.total_cmp(&a.1));
+    found.into_iter().map(|(entry, _)| entry).collect()
 }
 
 #[get_matches]
-fn get_matches(input: RString, config: &Config) -> RVec<Match> {
-    matches(input.as_str(), config).into()
+fn get_matches(input: RString, state: &State) -> RVec<Match> {
+    ranked_matches(input.as_str(), &state.config, &state.history.scores()).into()
 }
 
 fn selection_url(selection: &Match, config: &Config) -> Option<String> {
-    let ROption::RSome(index) = selection.id else {
+    let ROption::RSome(id) = selection.id else {
         return None;
     };
-    let engine = config.engines.get(usize::try_from(index).ok()?)?;
+    let engine = config.engines.iter().find(|engine| engine.id() == id)?;
     let query = selection.title.trim();
     (!engine.is_search() || !query.is_empty()).then(|| engine.target_url(query))
 }
 
 #[handler]
-fn handler(selection: Match, config: &Config) -> HandleResult {
+fn handler(selection: Match, state: &State) -> HandleResult {
+    let config = &state.config;
     let Some(url) = selection_url(&selection, config) else {
         return HandleResult::Refresh(false);
     };
     match config.opener_command(&url).spawn() {
         Ok(mut child) => {
+            if let ROption::RSome(id) = selection.id
+                && let Some(engine) = config.engines.iter().find(|engine| engine.id() == id)
+            {
+                state.history.record(&engine.key());
+            }
             // Reap the opener without blocking the launcher on browser startup.
             std::thread::spawn(move || match child.wait() {
                 Ok(status) if status.success() => (),
@@ -210,13 +244,39 @@ mod tests {
     }
 
     #[test]
+    fn frecency_breaks_shared_prefix_ties_and_ids_survive_reordering() {
+        let mut config = parse_config(
+            r#"Config(engines: [
+            (name:"A", prefix:"?", url:"https://a/?q={}"),
+            (name:"B", prefix:"?", url:"https://b/?q={}"),
+            (name:"Long", prefix:"?long", url:"https://long/?q={}"),
+        ])"#,
+        )
+        .unwrap();
+        let scores = HashMap::from([(config.engines[1].key(), 5.0)]);
+        let chosen = ranked_matches("?rust", &config, &scores).remove(0);
+        assert_eq!(chosen.id, ROption::RSome(config.engines[1].id()));
+        assert_eq!(ranked_matches("?long rust", &config, &scores).len(), 1);
+        assert_eq!(ranked_matches("?", &config, &scores)[0].title.as_str(), "B");
+        assert!(selection_url(&ranked_matches("?", &config, &scores)[0], &config).is_none());
+        config.engines.reverse();
+        assert_eq!(
+            selection_url(&chosen, &config).unwrap(),
+            "https://b/?q=rust"
+        );
+    }
+
+    #[test]
     fn independent_prefixes_and_whitespace() {
         let config = config();
         let found = matches("k  rust async  ", &config);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].title.as_str(), "rust async");
-        assert_eq!(found[0].id, ROption::RSome(0));
-        assert_eq!(matches("?gplanning", &config)[0].id, ROption::RSome(1));
+        assert_eq!(found[0].id, ROption::RSome(config.engines[0].id()));
+        assert_eq!(
+            matches("?gplanning", &config)[0].id,
+            ROption::RSome(config.engines[1].id())
+        );
         for input in ["", "knowledge", "other query"] {
             assert!(matches(input, &config).is_empty());
         }
@@ -257,8 +317,8 @@ mod tests {
         .unwrap();
         let found = matches("gh issue", &config);
         assert_eq!(found.len(), 2);
-        assert_eq!(found[0].id, ROption::RSome(2));
-        assert_eq!(found[1].id, ROption::RSome(3));
+        assert_eq!(found[0].id, ROption::RSome(config.engines[2].id()));
+        assert_eq!(found[1].id, ROption::RSome(config.engines[3].id()));
         let hints = matches("gh ", &config);
         assert_eq!(hints.len(), 2);
         assert_eq!(hints[0].title.as_str(), "Long A");
@@ -268,7 +328,10 @@ mod tests {
                 .iter()
                 .all(|hint| selection_url(hint, &config).is_none())
         );
-        assert_eq!(matches("ordinary query", &config)[0].id, ROption::RSome(0));
+        assert_eq!(
+            matches("ordinary query", &config)[0].id,
+            ROption::RSome(config.engines[0].id())
+        );
     }
 
     #[test]
@@ -387,7 +450,7 @@ mod tests {
         assert!(selection_url(&found, &config).is_none());
         found.id = ROption::RNone;
         assert!(selection_url(&found, &config).is_none());
-        found.id = ROption::RSome(0);
+        found.id = ROption::RSome(config.engines[0].id());
         found.title = " ".into();
         assert!(selection_url(&found, &config).is_none());
     }

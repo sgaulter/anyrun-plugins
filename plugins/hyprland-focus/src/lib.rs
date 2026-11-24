@@ -10,7 +10,9 @@ use hyprland::{
     prelude::*,
 };
 use model::{Backend, Window};
+use plugin_history::History;
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::{fs, path::Path};
 
 #[derive(Debug, Deserialize)]
@@ -31,6 +33,7 @@ impl Default for Config {
 
 struct State {
     config: Config,
+    history: History,
 }
 
 #[init]
@@ -52,7 +55,10 @@ fn init(config_dir: RString) -> State {
         }
     };
     // Read live client and group information when querying or selecting a result.
-    State { config }
+    State {
+        config,
+        history: History::new("hyprland-focus"),
+    }
 }
 
 #[info]
@@ -63,12 +69,19 @@ fn info() -> PluginInfo {
     }
 }
 
-struct HyprlandBackend;
+#[derive(Default)]
+struct HyprlandBackend {
+    scores: HashMap<String, f64>,
+}
 
 impl Backend for HyprlandBackend {
     fn windows(&mut self) -> Result<Vec<Window>, String> {
         let instance = Instance::from_current_env().map_err(|e| e.to_string())?;
-        read_windows(&instance)
+        let mut windows = read_windows(&instance)?;
+        for window in &mut windows {
+            window.frecency = self.scores.get(&window.history_key).copied().unwrap_or(0.0);
+        }
+        Ok(windows)
     }
 
     fn focus(&mut self, id: u64, grouped: bool) -> Result<(), String> {
@@ -93,8 +106,19 @@ fn read_windows(instance: &Instance) -> Result<Vec<Window>, String> {
                 eprintln!("[hyprland-focus] Ignoring invalid window address: {address}");
                 return None;
             };
+            let identity = if client.stable_id.is_empty() {
+                address.clone()
+            } else {
+                client.stable_id.clone()
+            };
+            let history_key = format!(
+                "{}:{identity}",
+                std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default()
+            );
             Some(Window {
                 id,
+                history_key,
+                frecency: 0.0,
                 title: client.title,
                 class: client.class,
                 workspace: client.workspace.name,
@@ -145,7 +169,9 @@ fn focus_window(instance: &Instance, id: u64, grouped: bool) -> Result<(), Strin
 fn get_matches(input: RString, state: &State) -> RVec<Match> {
     let matcher = SkimMatcherV2::default().smart_case();
     let matches = model::search(
-        &mut HyprlandBackend,
+        &mut HyprlandBackend {
+            scores: state.history.scores(),
+        },
         input.as_str(),
         &state.config.prefix,
         state.config.max_entries,
@@ -177,13 +203,16 @@ fn get_matches(input: RString, state: &State) -> RVec<Match> {
 }
 
 #[handler]
-fn handler(selection: Match) -> HandleResult {
+fn handler(selection: Match, state: &State) -> HandleResult {
     let ROption::RSome(id) = selection.id else {
         eprintln!("[hyprland-focus] Selection has no window address");
         return HandleResult::Refresh(false);
     };
-    match model::activate(&mut HyprlandBackend, id) {
-        Ok(()) => HandleResult::Close,
+    match model::activate(&mut HyprlandBackend::default(), id) {
+        Ok(window) => {
+            state.history.record(&window.history_key);
+            HandleResult::Close
+        }
         Err(error) => {
             eprintln!("[hyprland-focus] Cannot focus window: {error}");
             HandleResult::Refresh(false)

@@ -96,3 +96,16 @@ prefix offers the site, and any text after the prefix is ignored. The optional `
 arguments; it defaults to `["xdg-open"]`. For example, `command: ["firefox", "--new-tab"]` opens destinations in
 Firefox. The destination is appended as one literal argument, with no shell expansion. The executable must be on
 anyrun's PATH or specified by absolute path.
+
+## Frecency
+
+Plugins use [`fre` 0.4.1](https://crates.io/crates/fre) for "frecency" exponentially decayed
+selection history. Text relevance always ranks first; frecency breaks ties. 
+
+Multi-web history is keyed by engine name and URL template, so reordering configuration preserves it.
+Window history is keyed by compositor session and stable window ID (address fallback), so
+changing titles preserves history and a new compositor session does not inherit old window
+scores.
+
+Each plugin has its own JSON file in `$XDG_STATE_HOME/anyrun-plugins` (default
+`~/.local/state/anyrun-plugins`).
