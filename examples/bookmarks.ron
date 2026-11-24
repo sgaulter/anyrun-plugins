@@ -1,0 +1,9 @@
+// Configure one or more browser profiles. Paths may start with ~/.
+Config(
+    prefix: ":b ",
+    max_entries: 10,
+    sources: [
+        Chrome("~/.config/google-chrome/Default/Bookmarks"),
+        Firefox("~/.mozilla/firefox/your-profile.default-release/places.sqlite"),
+    ],
+)

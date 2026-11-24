@@ -15,6 +15,15 @@ pub fn match_id(key: &str) -> u64 {
     hasher.finish()
 }
 
+pub fn expand_home(path: &std::path::Path) -> PathBuf {
+    match path.strip_prefix("~") {
+        Ok(relative) => std::env::var_os("HOME")
+            .map(|home| PathBuf::from(home).join(relative))
+            .unwrap_or_else(|| path.to_owned()),
+        Err(_) => path.to_owned(),
+    }
+}
+
 pub struct History {
     path: Option<PathBuf>,
 }

@@ -2,6 +2,7 @@
 
 Custom anyrun plugins:
 
+- `bookmarks`: search Chrome/Chromium and Firefox bookmark files.
 - `hyprland-focus`: search and focus Hyprland windows by title or application class.
 - `multi-web`: search the web or open bookmarks using independently configured prefixes.
 
@@ -42,6 +43,7 @@ Add the package to your anyrun plugin list:
 ```nix
 programs.anyrun.config.plugins = [
   inputs.anyrun-plugins.packages.${system}.hyprland-focus
+  inputs.anyrun-plugins.packages.${system}.bookmarks
   inputs.anyrun-plugins.packages.${system}.multi-web
 ];
 ```
@@ -96,6 +98,25 @@ prefix offers the site, and any text after the prefix is ignored. The optional `
 arguments; it defaults to `["xdg-open"]`. For example, `command: ["firefox", "--new-tab"]` opens destinations in
 Firefox. The destination is appended as one literal argument, with no shell expansion. The executable must be on
 anyrun's PATH or specified by absolute path.
+
+## Configuring bookmarks
+
+Set browser profile paths in `bookmarks.ron`; no sources are enabled by default:
+
+```ron
+Config(
+    prefix: ":b ",
+    max_entries: 10,
+    sources: [
+        Chrome("~/.config/google-chrome/Default/Bookmarks"),
+        Firefox("~/.mozilla/firefox/your-profile.default-release/places.sqlite"),
+    ],
+)
+```
+
+Replace the browser profile name(s) with your own.
+
+Selecting a bookmark opens it through `xdg-open`, which must be on anyrun's PATH.
 
 ## Frecency
 
