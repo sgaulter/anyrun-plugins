@@ -105,6 +105,7 @@ Set browser profile paths in `bookmarks.ron`; no sources are enabled by default:
 
 ```ron
 Config(
+    command: ["xdg-open"],
     prefix: ":b ",
     max_entries: 10,
     sources: [
@@ -116,7 +117,10 @@ Config(
 
 Replace the browser profile name(s) with your own.
 
-Selecting a bookmark opens it through `xdg-open`, which must be on anyrun's PATH.
+The optional `command` is an executable followed by arguments, defaulting to
+`["xdg-open"]`. For example, `command: ["firefox", "--new-tab"]` opens bookmarks
+in Firefox. The URL is appended as one literal argument, without shell expansion.
+The executable must be on anyrun's PATH or specified by absolute path.
 
 ## Frecency
 

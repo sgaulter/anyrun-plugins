@@ -16,6 +16,7 @@ use std::{
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Config {
+    command: Vec<String>,
     prefix: String,
     max_entries: usize,
     sources: Vec<Source>,
@@ -31,11 +32,32 @@ enum Source {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            command: vec!["xdg-open".into()],
             prefix: ":b ".into(),
             max_entries: 10,
             sources: Vec::new(),
         }
     }
+}
+
+impl Config {
+    fn opener_command(&self, destination: &str) -> Command {
+        let mut command = Command::new(&self.command[0]);
+        command.args(&self.command[1..]).arg(destination);
+        command
+    }
+}
+
+fn parse_config(text: &str) -> Result<Config, String> {
+    let config: Config = ron::from_str(text).map_err(|error| error.to_string())?;
+    if config
+        .command
+        .first()
+        .is_none_or(|program| program.trim().is_empty())
+    {
+        return Err("command must contain an executable followed by optional arguments".into());
+    }
+    Ok(config)
 }
 
 struct State {
@@ -49,7 +71,7 @@ struct State {
 fn init(config_dir: RString) -> State {
     let path = Path::new(config_dir.as_str()).join("bookmarks.ron");
     let config = match fs::read_to_string(&path) {
-        Ok(text) => ron::from_str(&text).unwrap_or_else(|error| {
+        Ok(text) => parse_config(&text).unwrap_or_else(|error| {
             eprintln!(
                 "[bookmarks] {}: {error}; no sources enabled",
                 path.display()
@@ -144,7 +166,7 @@ fn handler(selection: Match, state: &State) -> HandleResult {
     let Some(url) = url else {
         return HandleResult::Refresh(false);
     };
-    match Command::new("xdg-open").arg(&url).spawn() {
+    match state.config.opener_command(&url).spawn() {
         Ok(mut child) => {
             state.history.record(&url);
             std::thread::spawn(move || match child.wait() {
@@ -165,9 +187,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn command_validation_and_literal_url_arguments() {
+        for text in [r#"Config(command: [])"#, r#"Config(command: [" "])"#] {
+            assert!(parse_config(text).is_err());
+        }
+        let default = parse_config("Config()").unwrap();
+        let command = default.opener_command("https://example.org/");
+        assert_eq!(command.get_program(), "xdg-open");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["https://example.org/"]
+        );
+        let custom = parse_config(
+            r#"Config(command: ["firefox", "--new-tab", "--profile", "/tmp/browser profile"])"#,
+        )
+        .unwrap();
+        let url = "https://example.org/?q=a b&x=$(echo test)";
+        let command = custom.opener_command(url);
+        assert_eq!(command.get_program(), "firefox");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["--new-tab", "--profile", "/tmp/browser profile", url]
+        );
+    }
+
+    #[test]
     fn example_configuration_and_partial_defaults() {
-        let config: Config =
-            ron::from_str(include_str!("../../../examples/bookmarks.ron")).unwrap();
+        let config: Config = parse_config(include_str!("../../../examples/bookmarks.ron")).unwrap();
         assert!(matches!(config.sources[0], Source::Chrome(_)));
         assert!(matches!(config.sources[1], Source::Firefox(_)));
         let partial: Config = ron::from_str("Config(prefix: \"\")").unwrap();
